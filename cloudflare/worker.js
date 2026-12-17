@@ -16,7 +16,6 @@
  *   - 管理密码只存哈希：ADMIN_PASSWORD_HASH = SHA-256(ADMIN_PASSWORD_SALT + ":" + 密码)，
  *     或直接配置 ADMIN_PASSWORD（Secret，明文仅在 Cloudflare 侧）；二者都没有则禁止登录。
  *   - 会话 Cookie：HMAC-SHA256 签名，12 小时过期，HttpOnly + Secure + SameSite=Strict。
- *   - 登录失败按 IP 限速（DO storage 持久）：5 次失败锁 5 分钟。
  *   - Cookie 方式的写操作校验 Origin / X-Requested-With，防 CSRF。
  *   - 设备令牌与管理员凭证分离；/wake 仅接受 POST、限 2048 字节、MAC 白名单、每分钟 30 次。
  *   - 保活使用 WebSocket 协议层 ping 帧（Cloudflare 自动 pong，不唤醒 DO、不计费）。
@@ -26,8 +25,6 @@ const MAX_WAKE_PER_MIN = 30;
 const MAX_BODY_BYTES = 2048;
 const WAKE_TIMEOUT_MS_DEFAULT = 8000;
 const SESSION_TTL_SEC = 12 * 3600;
-const LOGIN_MAX_FAILS = 5;
-const LOGIN_LOCK_MS = 5 * 60 * 1000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
@@ -245,37 +242,19 @@ export class Relay {
     }
     if (typeof password !== 'string' || !password) return json({ ok: false, error: 'missing password' }, 400);
 
-    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
-    const now = Date.now();
-    let map = {};
-    try { map = (await this.ctx.storage.get('loginState')) || {}; } catch (e) { map = {}; }
-    if (!map || typeof map !== 'object') map = {};
-    const rec = map[ip] && typeof map[ip] === 'object' ? map[ip] : { fails: 0, lockUntil: 0 };
-    if (rec.lockUntil > now) {
-      return json({ ok: false, error: 'locked', retry_after: Math.ceil((rec.lockUntil - now) / 1000) }, 429);
-    }
+    // 不做失败锁定：密码错误统一返回 401，不会因之前失败次数而拒绝正确密码。
     const ok = await verifyAdminPassword(this.env, password);
-    if (ok) {
-      delete map[ip];
-      try { await this.ctx.storage.put('loginState', map); } catch (e) {}
-      const tok = await createSession(this.env);
-      if (!tok) return json({ ok: false, error: 'session secret unavailable' }, 500);
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          'cache-control': 'no-store',
-          'set-cookie': 'msid=' + tok + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=' + SESSION_TTL_SEC,
-        },
-      });
-    }
-    rec.fails = (rec.fails || 0) + 1;
-    if (rec.fails >= LOGIN_MAX_FAILS) { rec.fails = 0; rec.lockUntil = now + LOGIN_LOCK_MS; }
-    map[ip] = rec;
-    const keys = Object.keys(map);
-    if (keys.length > 64) { for (const k of keys.slice(0, keys.length - 64)) delete map[k]; }
-    try { await this.ctx.storage.put('loginState', map); } catch (e) {}
-    return json({ ok: false, error: 'invalid password' }, 401);
+    if (!ok) return json({ ok: false, error: 'invalid password' }, 401);
+    const tok = await createSession(this.env);
+    if (!tok) return json({ ok: false, error: 'session secret unavailable' }, 500);
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'set-cookie': 'msid=' + tok + '; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=' + SESSION_TTL_SEC,
+      },
+    });
   }
 
   async handleDevice(request) {
@@ -467,7 +446,6 @@ button:hover{background:var(--ac2)}button:disabled{opacity:.55;cursor:default}
       .then(function(res){
         btn.disabled = false;
         if (res.status === 200 && res.body && res.body.ok){ $('pw').value = ''; setMsg(loginMsg, ''); showPanel(); }
-        else if (res.status === 429){ setMsg(loginMsg, '尝试次数过多，请 ' + ((res.body && res.body.retry_after) || 300) + ' 秒后再试', 'err'); }
         else if (res.status === 401){ setMsg(loginMsg, '密码错误', 'err'); }
         else if (res.status === 503){ setMsg(loginMsg, 'Worker 尚未配置管理密码，请先在 Cloudflare 设置 ADMIN_PASSWORD 或 ADMIN_PASSWORD_HASH/SALT', 'err'); }
         else { setMsg(loginMsg, (res.body && res.body.error) || ('登录失败 HTTP ' + res.status), 'err'); }

@@ -57,7 +57,7 @@ Worker → 设备（文本帧 JSON）：
 | 请求 | 鉴权 | 说明 |
 |---|---|---|
 | `GET /` | 无 | 登录页 / 控制台（内嵌 HTML） |
-| `POST /api/login` `{"password":"..."}` | 无 | 成功 200 + Set-Cookie `msid`；401 密码错；429 锁定；503 未配置密码 |
+| `POST /api/login` `{"password":"..."}` | 无 | 成功 200 + Set-Cookie `msid`；401 密码错；503 未配置密码 |
 | `POST /api/logout` | Cookie | 清除会话 |
 | `GET /api/status` | Cookie 或 Bearer `ADMIN_TOKEN` | `{"ok":true,"device_online":bool,"connections":n,"last_seen_ms":...}` |
 | `POST /api/wake` `{"mac":"AA:BB:CC:DD:EE:FF"}` | Cookie（需同源 Origin 或 `X-Requested-With: msvd`）或 Bearer `ADMIN_TOKEN` | 200 已发送 / 400 / 401 / 403 / 413 / 429 / 502 / 503 / 504 |

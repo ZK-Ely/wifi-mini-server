@@ -32,7 +32,7 @@
 - `POST /api/login` JSON `{"password":"..."}`：通过后下发
   `msid=<payload>.<sig>; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`
   其中 payload 含过期时间（12 小时）与随机 nonce，sig 为 HMAC-SHA256（密钥 `SESSION_SECRET`，未设则从密码哈希派生）。
-- 登录失败按 `CF-Connecting-IP` 限速（存 DO storage，休眠不丢）：连续 5 次失败锁 5 分钟，锁定期内正确密码也返回 429。
+- 登录不做失败锁定：密码错误统一返回 401，不会因之前失败次数而拒绝正确密码（防止误操作把自己锁在外面）。
 - 会话 Cookie 只能读状态（GET）；写操作（`/api/wake`）额外校验同源 `Origin` 或自定义头 `X-Requested-With: msvd`，防 CSRF。
 - `POST /api/logout` 清 Cookie。
 - 兼容脚本访问：`Authorization: Bearer <ADMIN_TOKEN>`（Secret）可直接调 `/wake`、`/status`，不需要 Origin 头；不配置 `ADMIN_TOKEN` 则只能用浏览器登录。
@@ -50,7 +50,7 @@
 保活：设备每 30~45 秒发 **WebSocket 协议层 ping 帧**（opcode 0x9）；Cloudflare 自动回 pong，不唤醒 DO、不计费。不要用应用层 JSON ping。
 
 浏览器 API：
-- `POST /api/login` `{"password":"..."}` → 200 + Set-Cookie；401 密码错；429 锁定（`retry_after` 秒）；503 未配置密码
+- `POST /api/login` `{"password":"..."}` → 200 + Set-Cookie；401 密码错；503 未配置密码
 - `POST /api/logout`
 - `GET /api/status` → `{"ok":true,"device_online":bool,"connections":n,"last_seen_ms":...}`
 - `POST /api/wake` `{"mac":"AA:BB:CC:DD:EE:FF"}`（需 `X-Requested-With: msvd` 或同源 Origin）→ 200/400/401/403/413/429/502/503/504
@@ -147,7 +147,6 @@ node test-remote.mjs --url https://<worker域名> --admin-password '<密码>' --
 ```
 
 `test-remote.mjs` 22 项覆盖：页面可访问/含密码框/无外部资源/防点击劫持、未登录 401、错误密码 401、正确密码 200 且 Cookie 带 HttpOnly+Secure+SameSite=Strict、Cookie 访问 status、CSRF 403（无头/跨源）、设备 WS 握手、协议层 ping/pong、同源唤醒 200、设备失败 502、超时 504、断开后 503、登出清 Cookie。
-加 `--test-lockout` 会测试连续 5 次错误密码锁定（会锁你的 IP 5 分钟，慎用）。
 
 ## 资源占用
 

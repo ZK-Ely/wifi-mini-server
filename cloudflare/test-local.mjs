@@ -199,16 +199,14 @@ async function main() {
   r = await call(e3.env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'aa:bb:cc:dd:ee:ff' } }));
   check(r.status === 429, '第 31 次唤醒 → 429 rate limited', r.status);
 
-  // —— 登录失败限速（持久） ——
+  // —— 登录失败不锁定：连续错误只返回 401，随后正确密码立即可登录 ——
   const e4 = makeEnv();
   const H = { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.9' };
-  for (let i = 0; i < 5; i++) { r = await call(e4.env, makeReq('POST', '/api/login', { headers: H, body: { password: 'wrong-' + i } })); }
-  check(r.status === 401, '连续 5 次错误密码仍 401（第 5 次触发锁定）', r.status);
+  for (let i = 0; i < 8; i++) { r = await call(e4.env, makeReq('POST', '/api/login', { headers: H, body: { password: 'wrong-' + i } })); }
+  check(r.status === 401, '连续 8 次错误密码仍返回 401（不锁定）', r.status);
   r = await call(e4.env, makeReq('POST', '/api/login', { headers: H, body: { password: e4.env.ADMIN_PASSWORD } }));
-  check(r.status === 429, '锁定期间正确密码也 429', r.status);
-  r = await call(e4.env, makeReq('POST', '/api/login', { headers: { ...H, 'CF-Connecting-IP': '8.8.8.8' }, body: { password: e4.env.ADMIN_PASSWORD } }));
-  check(r.status === 200, '其他 IP 不受影响 → 200', r.status);
-
+  check(r.status === 200, '连续错误后正确密码立即 200（不被锁定）', r.status);
+  check(!e4.store.has('loginState'), '不再写入 loginState（无持久锁定状态）', [...e4.store.keys()]);
   // —— 哈希模式（ADMIN_PASSWORD_HASH/SALT） ——
   const salt = 'abc123salt';
   const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + ':' + 'my-secret-pw')))]

@@ -83,7 +83,7 @@ node test-remote.mjs --url https://<worker域名> --admin-password '<密码>' --
 ## 安全设计要点
 
 - **设备通道**：`DEVICE_TOKEN`（随机 32 字节）Bearer 鉴权，只用于 `/device`；与管理员凭证完全分离。
-- **管理端**：密码只存加盐 SHA-256 哈希；登录后下发 HMAC-SHA256 签名、12 小时过期的 `HttpOnly; Secure; SameSite=Strict` Cookie；连续 5 次失败按 IP 锁 5 分钟；Cookie 写操作校验同源 Origin / 自定义头防 CSRF。
+- **管理端**：密码只存加盐 SHA-256 哈希；登录后下发 HMAC-SHA256 签名、12 小时过期的 `HttpOnly; Secure; SameSite=Strict` Cookie；不做失败锁定（密码错误统一返回 401，不影响随后正确密码登录）；Cookie 写操作校验同源 Origin / 自定义头防 CSRF。
 - **最小暴露**：公网 Worker 不含任何出站 `fetch`，只做状态查询与唤醒指令转发；`/wake` 限制 2048 字节、可选 MAC 白名单、每分钟 30 次。
 - **资源占用**：空闲时 DO 休眠不计时长，设备每 30~45 秒仅发 2 字节 WebSocket 协议层 ping。
 
