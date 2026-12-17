@@ -1,0 +1,9 @@
+{
+  "name": "wifi-mini-server-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node test-local.mjs",
+    "test:remote": "node test-remote.mjs"
+  }
+}

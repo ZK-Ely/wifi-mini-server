@@ -1,0 +1,25 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build / packaging artifacts
+*.zip
+*.tar.gz
+dist/
+build/
+*.o
+*.a
+*.out
+*.bin
+
+# wrangler / local dev
+.wrangler/
+.dev.vars
+.cloudflare/
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
