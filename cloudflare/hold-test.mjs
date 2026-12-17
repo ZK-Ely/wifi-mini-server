@@ -113,10 +113,18 @@ async function main() {
   check(r.json && r.json.device_online === false, '初始状态：设备离线', r.json);
 
   console.log('\n[1] 第一次连接 + 长连接保持（' + HOLD_SECONDS + ' 秒，期间只发协议层 ping，不调用管理 API，让 DO 进入休眠）');
-  let ws = new MiniWS('wss://wakeonlan.elysia.living/device', { Authorization: 'Bearer ' + DEVICE_TOKEN });
+  let ws = new MiniWS('wss://wakeonlan.elysia.living/device', {});
   let closeInfo = null; ws.on('close', (code, reason) => { closeInfo = { code, reason }; });
   await ws.connect();
-  check(true, 'WSS 握手 101 成功');
+  check(true, 'WSS 握手 101 成功（TLS 1.3）');
+  {
+    let authOk = null; const authListener = (m) => { try { const j = JSON.parse(m); if (j.op === 'auth_ok') authOk = j; } catch (e) {} };
+    ws.on('message', authListener);
+    ws.send(JSON.stringify({ op: 'auth', token: DEVICE_TOKEN }));
+    for (let i = 0; i < 30 && !authOk; i++) await sleep(100);
+    ws.listeners.message = ws.listeners.message.filter(x => x !== authListener);
+    check(!!authOk, '首包 auth → 收到 auth_ok（鉴权成功）');
+  }
   const tConnect = Date.now();
   let pongs = 0, pongErrors = 0, maxRtt = 0; const rtts = [];
   const totalPings = Math.floor(HOLD_SECONDS / PING_EVERY);
@@ -153,10 +161,17 @@ async function main() {
   check(r.status === 503, '断开期间 /api/wake → 503 device offline', r.status + ' ' + r.text.slice(0, 80));
 
   console.log('\n[4] 重连（新建 WSS 连接）');
-  ws = new MiniWS('wss://wakeonlan.elysia.living/device', { Authorization: 'Bearer ' + DEVICE_TOKEN });
+  ws = new MiniWS('wss://wakeonlan.elysia.living/device', {});
   let closeInfo2 = null; ws.on('close', (code, reason) => { closeInfo2 = { code, reason }; });
   await ws.connect();
   check(true, '重连 WSS 握手 101 成功');
+  {
+    let authOk = null; const al = (m) => { try { const j = JSON.parse(m); if (j.op === 'auth_ok') authOk = j; } catch (e) {} };
+    ws.on('message', al); ws.send(JSON.stringify({ op: 'auth', token: DEVICE_TOKEN }));
+    for (let i = 0; i < 30 && !authOk; i++) await sleep(100);
+    ws.listeners.message = ws.listeners.message.filter(x => x !== al);
+    check(!!authOk, '重连后首包 auth → auth_ok');
+  }
   r = await api('GET', '/api/status', COOKIE);
   check(r.json && r.json.device_online === true && r.json.connections === 1, '重连后 /api/status 恢复在线', r.json);
   try { const p = 'after-reconnect-' + crypto.randomBytes(3).toString('hex'); const got = await ws.ping(p); check(got.toString() === p, '重连后协议层 ping/pong 正常'); } catch (e) { check(false, '重连后 ping/pong', e.message); }
@@ -172,9 +187,16 @@ async function main() {
 
   console.log('\n[6] 新连接顶替旧连接（旧连接应被关闭 code 4000，新连接可正常收发）');
   const oldWs = ws; closeInfo2 = null;
-  const ws2 = new MiniWS('wss://wakeonlan.elysia.living/device', { Authorization: 'Bearer ' + DEVICE_TOKEN });
+  const ws2 = new MiniWS('wss://wakeonlan.elysia.living/device', {});
   let closeInfo3 = null; ws2.on('close', (code, reason) => { closeInfo3 = { code, reason }; });
   await ws2.connect();
+  {
+    let authOk = null; const al2 = (m) => { try { const j = JSON.parse(m); if (j.op === 'auth_ok') authOk = j; } catch (e) {} };
+    ws2.on('message', al2); ws2.send(JSON.stringify({ op: 'auth', token: DEVICE_TOKEN }));
+    for (let i = 0; i < 30 && !authOk; i++) await sleep(100);
+    ws2.listeners.message = ws2.listeners.message.filter(x => x !== al2);
+    check(!!authOk, '新连接首包 auth → auth_ok');
+  }
   await sleep(1500);
   check(closeInfo2 && closeInfo2.code === 4000, '旧连接收到关闭帧 code=4000 replaced', closeInfo2);
   r = await api('GET', '/api/status', COOKIE);

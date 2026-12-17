@@ -192,10 +192,17 @@ async function main() {
   r = await apiReq('POST', '/api/wake', { ...COOKIE, ...JSONH, Origin: 'https://evil.example' }, JSON.stringify({ mac: MAC }));
   check(r.status === 403, 'Cookie 写 /api/wake 跨源 Origin → 403', r.status);
 
-  console.log('\n[5] 设备 WebSocket');
-  const ws = new MiniWS(BASE.replace(/^http/, 'ws') + '/device', { Authorization: 'Bearer ' + DEVICE_TOKEN });
+  console.log('\n[5] 设备 WebSocket（TLS 1.3 + 首包密钥鉴权）');
+  const ws = new MiniWS(BASE.replace(/^http/, 'ws') + '/device', {});
   await ws.connect();
-  check(true, '握手 101 + Sec-WebSocket-Accept 正确');
+  check(true, 'WSS 握手 101 + Sec-WebSocket-Accept 正确（TLS 1.3）');
+  {
+    let authOk = null;
+    ws.on('message', (m) => { try { const j = JSON.parse(m); if (j.op === 'auth_ok') authOk = j; } catch (e) {} });
+    ws.send(JSON.stringify({ op: 'auth', token: DEVICE_TOKEN }));
+    for (let i = 0; i < 30 && !authOk; i++) await new Promise(res => setTimeout(res, 100));
+    check(!!authOk, '首包 {"op":"auth","token":DEVICE_TOKEN} → 收到 auth_ok');
+  }
   r = await apiReq('GET', '/api/status', COOKIE);
   check(r.json && r.json.device_online === true, '/api/status 显示设备在线', r.json);
   console.log('\n[6] 协议层 ping/pong');

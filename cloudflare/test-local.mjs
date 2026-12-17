@@ -51,11 +51,11 @@ function makeEnv(overrides = {}) {
   env.RELAY = { idFromName: (n) => 'id:' + n, get: (id) => ({ fetch: (rq) => relay.fetch(rq) }) };
   return { env, ctx, relay, store, sockets };
 }
-function makeReq(method, path, { headers = {}, body, rawBody } = {}) {
+function makeReq(method, path, { headers = {}, body, rawBody, tlsVersion = 'TLSv1.3' } = {}) {
   const raw = rawBody !== undefined ? rawBody : (body !== undefined ? JSON.stringify(body) : undefined);
   const h = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v]));
   return {
-    url: 'https://relay.example' + path, method,
+    url: 'https://relay.example' + path, method, cf: { tlsVersion },
     headers: { get: (k) => h.has(k.toLowerCase()) ? h.get(k.toLowerCase()) : null },
     async text() { return raw ?? ''; },
     async json() { return JSON.parse(raw); },
@@ -134,16 +134,61 @@ async function main() {
   r = await call(env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'zz' } }));
   check(r.status === 400, '非法 MAC → 400', r.status);
 
-  // —— 设备连接 ——
-  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', Authorization: 'Bearer bad' } }));
-  check(r.status === 401, '设备错误令牌 → 401', r.status);
+  // —— 设备连接：强制 TLS1.3 + 首包密钥鉴权 ——
+  r = await call(env, makeReq('GET', '/device', { tlsVersion: 'TLSv1.2', headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + env.DEVICE_TOKEN } }));
+  check(r.status === 403 && (await r.json()).error === 'tls 1.3 required', '非 TLS1.3 连接（即使带对令牌）→ 403 tls 1.3 required', r.status);
   r = await call(env, makeReq('GET', '/device', { headers: DEVICE }));
   check(r.status === 426, '设备缺少 Upgrade → 426', r.status);
-  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', ...ADMIN } }));
-  check(r.status === 401, '管理员 Bearer 不能当设备令牌 → 401', r.status);
-  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', ...DEVICE } }));
-  check(r.status === 101 && ctx.sockets.length === 1, '设备正确令牌 → 101', r.status);
-  const serverSock = ctx.sockets[0];
+  const prevRelay = relayRef.relay;
+  const eNoTok = makeEnv({ DEVICE_TOKEN: '' });
+  r = await call(eNoTok.env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  check(r.status === 503 && (await r.json()).error === 'device token not configured', 'DEVICE_TOKEN 未配置 → 503 device token not configured', r.status);
+  relayRef.relay = prevRelay;
+  // 仅带 header 令牌、不发 auth 首包：不再被接受（旧方式失效）
+  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + env.DEVICE_TOKEN } }));
+  check(r.status === 101, 'TLS1.3 + Upgrade → 101（连接建立，尚未鉴权）', r.status);
+  {
+    const pendingSock = ctx.sockets[0]; const pendingPeer = pendingSock.peer;
+    r = await call(env, makeReq('GET', '/api/status', { headers: COOKIE }));
+    let jj = await r.json(); check(jj.device_online === false, '首包鉴权前：连接不算在线', jj);
+    r = await call(env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'aa:bb:cc:dd:ee:ff' } }));
+    check(r.status === 503, '首包鉴权前：/wake → 503（未认证连接不可用）', r.status);
+    let gotAuth = null; pendingPeer.listeners.message = (d) => { try { const m = JSON.parse(d); if (m.op === 'auth_ok' || m.op === 'auth') gotAuth = m; } catch (e) {} };
+    pendingPeer.send(JSON.stringify({ op: 'auth', token: env.DEVICE_TOKEN }));
+    await new Promise(res => setTimeout(res, 20));
+    check(gotAuth && gotAuth.op === 'auth_ok', '发送正确首包 {"op":"auth","token"} → 收到 auth_ok', gotAuth);
+    pendingSock.closed = true; pendingSock.readyState = 3; pendingPeer.listeners.message = () => {};
+    await relayRef.relay.webSocketClose(pendingSock, 1000, '', true);
+  }
+  // 错误首包 token → 连接被关闭 4003
+  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  check(r.status === 101, '再次建立连接（待鉴权）', r.status);
+  {
+    const badSock = ctx.sockets[ctx.sockets.length - 1]; const badPeer = badSock.peer;
+    badPeer.listeners.message = () => {};
+    badPeer.send(JSON.stringify({ op: 'auth', token: 'wrong-token' }));
+    await new Promise(res => setTimeout(res, 20));
+    check(badSock.closed === true, '首包 token 错误 → 连接被关闭', { closed: badSock.closed });
+  }
+  // 未鉴权就发 wol_result / 其他 op → 连接被关闭 4003
+  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  {
+    const naSock = ctx.sockets[ctx.sockets.length - 1]; const naPeer = naSock.peer;
+    naPeer.listeners.message = () => {};
+    naPeer.send(JSON.stringify({ op: 'wol_result', id: 'x', ok: true }));
+    await new Promise(res => setTimeout(res, 20));
+    check(naSock.closed === true, '未鉴权发送其他消息 → 连接被关闭', { closed: naSock.closed });
+  }
+  // 正确首包鉴权：连接上线
+  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  check(r.status === 101 && ctx.sockets.length === 4, 'TLS1.3 设备连接建立（101）', { status: r.status, count: ctx.sockets.length });
+  {
+    const s = ctx.sockets[3]; const p = s.peer; let authOk = null; p.listeners.message = (d) => { try { const m = JSON.parse(d); if (m.op === 'auth_ok') authOk = m; } catch (e) {} };
+    p.send(JSON.stringify({ op: 'auth', token: env.DEVICE_TOKEN }));
+    await new Promise(res => setTimeout(res, 20));
+    check(authOk && authOk.op === 'auth_ok', '正确首包 token → auth_ok', authOk);
+  }
+  const serverSock = ctx.sockets[3];
   const device = serverSock.peer; // 模拟设备端
   r = await call(env, makeReq('GET', '/api/status', { headers: COOKIE }));
   let j = await r.json(); check(j.device_online === true && j.connections === 1, 'Cookie /api/status 显示设备在线', j);
@@ -176,23 +221,35 @@ async function main() {
   j = await r.json(); check(j.device_online === false, '断开后 /api/status 离线', j);
 
   // —— 新连接接管旧连接 ——
-  serverSock.closed = false; serverSock.readyState = 1;
-  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', ...DEVICE } }));
-  check(r.status === 101 && ctx.sockets.length === 2 && serverSock.closed === true, '新设备连接接管：旧连接被关闭', { status: r.status, count: ctx.sockets.length, oldClosed: serverSock.closed });
-  const newSock = ctx.sockets[1]; const device2 = newSock.peer;
+  serverSock.closed = false; serverSock.readyState = 1; serverSock.__authed = true;
+  r = await call(env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  const newSock = ctx.sockets[ctx.sockets.length - 1]; const device2 = newSock.peer;
+  check(r.status === 101, '新设备连接建立（101）', r.status);
+  let okMsg = null; device2.listeners.message = (d) => { try { const m = JSON.parse(d); if (m.op === 'auth_ok') okMsg = m; } catch (e) {} };
+  device2.send(JSON.stringify({ op: 'auth', token: env.DEVICE_TOKEN }));
+  await new Promise(res => setTimeout(res, 20));
+  check(okMsg && okMsg.op === 'auth_ok', '新连接首包 auth 成功 → auth_ok', okMsg);
+  check(serverSock.closed === true, '新连接认证成功后旧连接被关闭（replaced）', { oldClosed: serverSock.closed });
+  r = await call(env, makeReq('GET', '/api/status', { headers: COOKIE }));
+  let jj = await r.json(); check(jj.device_online === true && jj.connections === 1, '顶替后仅 1 个在线连接', jj);
   device2.listeners.message = (data) => { const m = JSON.parse(data); if (m.op === 'wol') device2.send(JSON.stringify({ op: 'wol_result', id: m.id, ok: true, detail: 'sent' })); };
+  r = await call(env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'aa:bb:cc:dd:ee:ff' } }));
+  jj = await r.json(); check(r.status === 200 && jj.ok === true, '新连接回执 → /wake 200', { status: r.status, body: jj });
 
-  // —— 白名单 ——
+  // —— 白名单（服务端 ALLOWED_MACS） ——
   const e2 = makeEnv({ ALLOWED_MACS: '11:22:33:44:55:66' });
-  await call(e2.env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', ...DEVICE } }));
+  await call(e2.env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
+  const d2s = e2.ctx.sockets[0]; d2s.peer.listeners.message = () => {}; d2s.peer.send(JSON.stringify({ op: 'auth', token: env.DEVICE_TOKEN }));
+  await new Promise(res => setTimeout(res, 20));
   r = await call(e2.env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'aa:bb:cc:dd:ee:ff' } }));
   check(r.status === 403, 'ALLOWED_MACS 白名单外 → 403', r.status);
-
   // —— 唤醒限速（持久） ——
   const e3 = makeEnv({ WAKE_TIMEOUT_MS: 200 });
-  await call(e3.env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket', ...DEVICE } }));
+  await call(e3.env, makeReq('GET', '/device', { headers: { Upgrade: 'websocket' } }));
   const s3 = e3.ctx.sockets[0]; const d3 = s3.peer;
   d3.listeners.message = (data) => { const m = JSON.parse(data); if (m.op === 'wol') d3.send(JSON.stringify({ op: 'wol_result', id: m.id, ok: true, detail: 'sent' })); };
+  d3.send(JSON.stringify({ op: 'auth', token: env.DEVICE_TOKEN }));
+  await new Promise(res => setTimeout(res, 20));
   let okCount = 0;
   for (let i = 0; i < 30; i++) { r = await call(e3.env, makeReq('POST', '/api/wake', { headers: { ...ADMIN, 'Content-Type': 'application/json' }, body: { mac: 'aa:bb:cc:dd:ee:ff' } })); if (r.status === 200) okCount++; }
   check(okCount === 30, '前 30 次唤醒均 200', okCount);

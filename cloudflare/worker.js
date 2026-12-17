@@ -10,7 +10,7 @@
  *   GET  /status  /api/status     设备在线状态
  *   POST /wake    /api/wake       {"mac":"AA:BB:CC:DD:EE:FF"} 远程唤醒
  * 设备端：
- *   GET  /device   Upgrade: websocket + Authorization: Bearer <DEVICE_TOKEN>
+ *   GET  /device   TLS 1.3 + Upgrade: websocket；首包 {"op":"auth","token":"<DEVICE_TOKEN>"} 鉴权
  *
  * 鉴权：
  *   - 管理密码只存哈希：ADMIN_PASSWORD_HASH = SHA-256(ADMIN_PASSWORD_SALT + ":" + 密码)，
@@ -24,6 +24,7 @@
 const MAX_WAKE_PER_MIN = 30;
 const MAX_BODY_BYTES = 2048;
 const WAKE_TIMEOUT_MS_DEFAULT = 8000;
+const DEVICE_AUTH_TIMEOUT_MS = 10000;
 const SESSION_TTL_SEC = 12 * 3600;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -102,6 +103,20 @@ function normalizeMac(input) {
 function isOpen(ws) {
   const OPEN = typeof WebSocket !== 'undefined' && typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1;
   return ws && (ws.readyState === undefined || ws.readyState === OPEN);
+}
+/* 设备是否已通过首包密钥鉴权（Hibernation 后 attachment 仍保留） */
+function wsAuthed(ws) {
+  if (!ws) return false;
+  if (ws.__authed === true) return true;
+  try {
+    const a = typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : null;
+    if (a && a.authed === true) return true;
+  } catch (e) {}
+  return false;
+}
+function wsMarkAuthed(ws) {
+  ws.__authed = true;
+  try { if (typeof ws.serializeAttachment === 'function') ws.serializeAttachment({ authed: true }); } catch (e) {}
 }
 
 /* ---------------- 请求体（带大小上限） ---------------- */
@@ -219,7 +234,7 @@ export class Relay {
     return json({ ok: false, error: 'not found' }, 404);
   }
 
-  deviceSockets() { return this.ctx.getWebSockets('device').filter(isOpen); }
+  deviceSockets() { return this.ctx.getWebSockets('device').filter(ws => isOpen(ws) && wsAuthed(ws)); }
 
   failPending(error) {
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.resolve({ ok: false, error }); }
@@ -259,14 +274,21 @@ export class Relay {
 
   async handleDevice(request) {
     if ((request.headers.get('Upgrade') || '').toLowerCase() !== 'websocket') return json({ ok: false, error: 'upgrade required' }, 426);
-    if (!(await checkBearer(request, this.env.DEVICE_TOKEN))) return json({ ok: false, error: 'unauthorized' }, 401);
+    // 设备是主动出站连接 Worker，使用普通 TLS 1.3（校验 Cloudflare 边缘证书）；这里强制要求 TLS 1.3。
+    if (!request.cf || request.cf.tlsVersion !== 'TLSv1.3') {
+      return json({ ok: false, error: 'tls 1.3 required' }, 403);
+    }
+    if (!this.env.DEVICE_TOKEN) return json({ ok: false, error: 'device token not configured' }, 503);
+    // 鉴权放在 WebSocket 建立后的首包：{"op":"auth","token":"<DEVICE_TOKEN>"}。
+    // 在收到正确 token 之前连接处于 pending 状态：不会收到 op=wol，也不能发送回执。
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.failPending('device replaced');
-    for (const old of this.ctx.getWebSockets('device')) { try { old.close(4000, 'replaced'); } catch (e) {} }
     this.ctx.acceptWebSocket(server, ['device']);
-    this.lastSeen = Date.now();
+    const timer = setTimeout(() => {
+      if (!wsAuthed(server)) { try { server.close(4001, 'auth timeout'); } catch (e) {} }
+    }, DEVICE_AUTH_TIMEOUT_MS);
+    try { server.__authTimer = timer; } catch (e) {}
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -278,6 +300,28 @@ export class Relay {
     let msg;
     try { msg = JSON.parse(text); } catch (e) { return; }
     if (!msg || typeof msg !== 'object') return;
+    // 首包鉴权：未认证的连接只接受 {"op":"auth","token":"..."}。
+    if (!wsAuthed(ws)) {
+      if (msg.op === 'auth' && typeof msg.token === 'string') {
+        const expected = this.env.DEVICE_TOKEN;
+        if (expected && await timingSafeEqual(msg.token, expected)) {
+          wsMarkAuthed(ws);
+          try { if (ws.__authTimer) { clearTimeout(ws.__authTimer); ws.__authTimer = null; } } catch (e) {}
+          this.lastSeen = Date.now();
+          try { ws.send(JSON.stringify({ op: 'auth_ok' })); } catch (e) {}
+          // 新设备认证成功：顶掉旧的已认证设备连接
+          this.failPending('device replaced');
+          for (const old of this.ctx.getWebSockets('device')) {
+            if (old !== ws && isOpen(old)) { try { old.close(4000, 'replaced'); } catch (e) {} }
+          }
+        } else {
+          try { ws.close(4003, 'auth failed'); } catch (e) {}
+        }
+      } else {
+        try { ws.close(4003, 'auth required'); } catch (e) {}
+      }
+      return;
+    }
     // 保活走 WebSocket 协议层 ping 帧：Cloudflare 自动回 pong，不唤醒 DO、不计费。
     if (typeof msg.id === 'string') {
       const p = this.pending.get(msg.id);
@@ -290,6 +334,7 @@ export class Relay {
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
+    try { if (ws && ws.__authTimer) { clearTimeout(ws.__authTimer); ws.__authTimer = null; } } catch (e) {}
     this.failPending('device disconnected');
     try { ws.close(code === 1006 ? 1000 : code, reason || ''); } catch (e) {}
   }
