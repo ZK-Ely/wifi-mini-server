@@ -64,6 +64,13 @@ wrangler deploy
 
 部署后浏览器打开 `https://wifi-mini-server-relay.<子域>.workers.dev/`，输入密码进入控制台即可发送唤醒指令（设备端上线后状态会变为在线）。
 
+**方式三：GitHub 集成自动部署（Cloudflare Workers Builds）**
+
+Cloudflare 控制台 → Workers & Pages → 创建 → 连接到 Git → 选择 `ZK-Ely/wifi-mini-server`：
+- 根目录保持仓库根（**不要**改成 `cloudflare/`）；仓库根目录的 `wrangler.toml` 已把入口指向 `cloudflare/worker.js`，并声明了 `RELAY` Durable Object 绑定与 SQLite 迁移。
+- 构建命令默认 `npx wrangler deploy` 即可，无需填写构建输出目录。
+- **运行时密钥**（`DEVICE_TOKEN`、`ADMIN_PASSWORD_SALT`、`ADMIN_PASSWORD_HASH` 等）不要只填在构建变量里：首次部署成功后，到 Worker → Settings → Variables and Secrets 添加为 Secret，然后重新 Deploy（或直接在面板里点部署/重新运行构建）。
+
 ## 测试
 
 ```bash

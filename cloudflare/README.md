@@ -55,6 +55,8 @@
 - `GET /api/status` → `{"ok":true,"device_online":bool,"connections":n,"last_seen_ms":...}`
 - `POST /api/wake` `{"mac":"AA:BB:CC:DD:EE:FF"}`（需 `X-Requested-With: msvd` 或同源 Origin）→ 200/400/401/403/413/429/502/503/504
 
+> **通过 GitHub 集成部署（Cloudflare Workers Builds）**：仓库根目录已有 `wrangler.toml`（`main = "cloudflare/worker.js"`），构建命令保持默认 `npx wrangler deploy` 即可，不要设置输出目录。运行时 Secret 请部署后在 Worker 的 Settings → Variables and Secrets 里添加，再重新部署一次。
+
 ## 纯网页 UI 部署（不用 wrangler / CLI）
 
 > `worker.js` 是单文件、无 import、无外部依赖，可直接粘贴进 Cloudflare 仪表盘在线编辑器。

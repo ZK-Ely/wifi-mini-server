@@ -1,0 +1,28 @@
+# Cloudflare Git 集成（Workers Builds）默认在仓库根目录执行 `npx wrangler deploy`，
+# 因此根目录必须有一份 wrangler 配置；这里把入口指向 cloudflare/worker.js。
+# 本地在 cloudflare/ 目录运行 wrangler 时使用 cloudflare/wrangler.toml（内容等价）。
+name = "wifi-mini-server-relay"
+main = "cloudflare/worker.js"
+compatibility_date = "2026-12-01"
+
+# 免费计划只支持 SQLite 后端的 Durable Object
+[durable_objects]
+bindings = [
+  { name = "RELAY", class_name = "Relay" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+# 可选：限制允许唤醒的 MAC（逗号分隔）。不设置则由设备端白名单校验。
+[vars]
+ALLOWED_MACS = ""
+
+# 运行时密钥请在 Cloudflare 控制台 Worker → Settings → Variables and Secrets 中添加（类型选 Secret），
+# 或用 wrangler secret put 写入；不要写在本文件，也不要放在 Git 构建的 Build variables 里：
+#   DEVICE_TOKEN         设备连接 /device 的 Bearer 令牌（32 字节随机 hex）
+#   ADMIN_PASSWORD_SALT  密码盐（16 字节随机 hex）
+#   ADMIN_PASSWORD_HASH  SHA-256(salt + ":" + 密码) 的 hex（推荐；或改用 ADMIN_PASSWORD 明文 Secret）
+#   SESSION_SECRET       可选：会话 Cookie 的 HMAC 密钥
+#   ADMIN_TOKEN          可选：给脚本/curl 用的 Bearer 令牌

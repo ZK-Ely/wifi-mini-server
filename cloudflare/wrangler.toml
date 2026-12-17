@@ -1,3 +1,5 @@
+# 本地在 cloudflare/ 目录运行 `wrangler deploy` 时使用本文件（main 相对本目录）。
+# 仓库根目录另有 wrangler.toml 供 Cloudflare Git 构建使用，main = "cloudflare/worker.js"，两份内容等价。
 name = "wifi-mini-server-relay"
 main = "worker.js"
 compatibility_date = "2026-12-01"
