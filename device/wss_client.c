@@ -286,9 +286,6 @@ typedef struct {
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context entropy;
     mbedtls_x509_crt ca;
-    mbedtls_x509_crt client_cert;   /* 可选：mTLS 客户端证书 */
-    mbedtls_pk_context client_key;  /* 可选：mTLS 私钥 */
-    int has_client_cert;
     unsigned char rx[RX_BUF_SIZE];
     size_t rx_len;
     size_t rx_off;
@@ -363,7 +360,6 @@ static void wss_free(wss_t *w)
     mbedtls_ctr_drbg_free(&w->drbg);
     mbedtls_entropy_free(&w->entropy);
     mbedtls_x509_crt_free(&w->ca);
-    if (w->has_client_cert) { mbedtls_x509_crt_free(&w->client_cert); mbedtls_pk_free(&w->client_key); }
 }
 
 /* 建立 TCP + TLS；返回 0 成功 */
@@ -380,15 +376,6 @@ static int wss_connect(wss_t *w)
     rc = mbedtls_x509_crt_parse(&w->ca, (const unsigned char *)CA_CERTS_PEM, sizeof(CA_CERTS_PEM));
     if (rc < 0) { logmsg("parse CA failed -0x%x", -rc); return -1; }
     logmsg("CA parsed, failures=%d", rc);
-    /* 可选：如果 token 文件旁有 client.crt/client.key，则作为 mTLS 客户端证书加载 */
-    char crt_path[300], key_path[300];
-    snprintf(crt_path, sizeof(crt_path), "%s.client.crt", g_cfg.config_path);
-    snprintf(key_path, sizeof(key_path), "%s.client.key", g_cfg.config_path);
-    if (access(crt_path, R_OK) == 0 && access(key_path, R_OK) == 0) {
-        mbedtls_x509_crt_init(&w->client_cert); mbedtls_pk_init(&w->client_key);
-        if (mbedtls_x509_crt_parse_file(&w->client_cert, crt_path) == 0 && mbedtls_pk_parse_keyfile(&w->client_key, key_path, NULL, mbedtls_ctr_drbg_random, &w->drbg) == 0) w->has_client_cert = 1;
-    }
-
     const char *pers = "wss-client";
     rc = mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy, (const unsigned char *)pers, strlen(pers));
     if (rc != 0) { logmsg("drbg seed failed -0x%x", -rc); return -1; }
@@ -405,7 +392,6 @@ static int wss_connect(wss_t *w)
     if (rc != 0) { logmsg("ssl setup failed -0x%x", -rc); return -1; }
     rc = mbedtls_ssl_set_hostname(&w->ssl, g_cfg.host);
     if (rc != 0) { logmsg("set_hostname failed -0x%x", -rc); return -1; }
-    if (w->has_client_cert) mbedtls_ssl_conf_own_cert(&w->conf, &w->client_cert, &w->client_key);
 
     int fd = tcp_connect(g_cfg.host, g_cfg.port, 10000);
     if (fd < 0) { logmsg("TCP connect %s:%d failed: %s", g_cfg.host, g_cfg.port, strerror(errno)); return -1; }

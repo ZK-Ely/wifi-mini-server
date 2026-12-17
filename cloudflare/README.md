@@ -41,7 +41,6 @@
 
 - `GET /device`（WebSocket Upgrade）+ `Authorization: Bearer <DEVICE_TOKEN>`；与管理员凭证完全分离，设备令牌不能调管理 API。
 - 设备令牌只从 `Authorization` 头读取，不进 URL/日志；比较前先 SHA-256 再逐字节异或（恒定时间）。
-- 可选 mTLS（需要托管在 Cloudflare 的域名）：启用 hostname mTLS 后，Worker 可校验 `request.cf.tlsClientAuth.certVerified === "SUCCESS"`、`certRevoked !== "1"` 并 pin `certFingerprintSHA256`；当前代码默认用 Bearer，mTLS 开关可后续加。
 
 ## 协议
 
