@@ -148,6 +148,23 @@ node test-remote.mjs --url https://<worker域名> --admin-password '<密码>' --
 
 `test-remote.mjs` 22 项覆盖：页面可访问/含密码框/无外部资源/防点击劫持、未登录 401、错误密码 401、正确密码 200 且 Cookie 带 HttpOnly+Secure+SameSite=Strict、Cookie 访问 status、CSRF 403（无头/跨源）、设备 WS 握手、协议层 ping/pong、同源唤醒 200、设备失败 502、超时 504、断开后 503、登出清 Cookie。
 
+
+### 长连接保持 / 重连 / 值传递测试
+
+```bash
+node hold-test.mjs <ADMIN_PASSWORD> <DEVICE_TOKEN> 120 15
+```
+
+模拟设备 WSS 长连接保持 120 秒（每 15 秒发协议层 ping，期间不调用管理 API，让 DO 休眠），然后依次验证：
+
+1. 保持期间 N 次 ping 全部收到 pong 且载荷原样返回，连接未被服务端关闭，`/api/status` 仍在线；
+2. `/api/wake` 下发 `op=wol` 的 `mac` 值设备完整收到，设备回传的 `detail` 原样到达 Worker；
+3. 直接销毁 TCP 模拟断网 → `/api/status` 变离线、`/api/wake` 返回 503；
+4. 重新建立 WSS → 状态恢复在线、ping/pong 正常、再次唤醒成功（带横线大写 MAC 规范化为小写冒号）；
+5. 新连接顶替旧连接：旧连接收到 close 4000 `replaced`，只剩 1 个连接，新连接可正常收发；
+6. 空闲 30 秒仅发协议 ping 后再唤醒一次，仍能收到并 200；
+7. 正常关闭后设备离线，登出 200。
+
 ## 资源占用
 
 | 方案 | Cloudflare 侧 | 设备侧 |
