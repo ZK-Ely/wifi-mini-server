@@ -2,7 +2,7 @@
 
 把中兴微 ZX297520V3 平台的 4G 随身 WiFi（F31 Pro / MF922 等）改造成**微型服务器**：关闭移动网络以省电，保留 WiFi 与 USB 网卡，通过 Cloudflare 免费套餐实现**浏览器远程唤醒局域网电脑（Wake-on-LAN）**。
 
-> 当前状态：**Cloudflare 端（Worker + Durable Object + 内嵌前端）已完成并通过本地测试**；设备端固件/守护进程尚在开发中（见[路线图](#路线图)）。
+> 当前状态：**Cloudflare 端已完成并上线（wakeonlan.elysia.living）**；**设备端一整套已写好并交叉编译出 ARMv7 静态二进制**（`dist/msvd`、`dist/wss_client`），待实机部署验证。
 
 ## 架构
 
@@ -27,20 +27,32 @@ Cloudflare Worker  ──►  Durable Object `Relay`（Hibernation WebSocket）
 
 ```text
 wifi-mini-server/
-├── cloudflare/                  # 已可用：Cloudflare Worker 中继
-│   ├── worker.js                # 单文件：Worker 入口 + Relay DO + 内嵌登录/控制台页面
-│   ├── wrangler.toml            # DO 绑定、SQLite 迁移（CLI 部署用）
-│   ├── package.json
-│   ├── README.md                # 协议、鉴权、网页 UI 部署、wrangler 部署、测试说明
-│   ├── test-local.mjs           # 本地逻辑测试（46 项，零依赖）
-│   └── test-remote.mjs          # 部署后端到端测试（22 项，零依赖，自带最小 WS 客户端）
-├── src/                         # 进行中：设备端（ARMv7 静态 C）
-│   ├── msvd.c                   # 设备端 HTTP 服务草稿：登录鉴权、状态、Shell、ADB/WiFi 开关
-│   └── web_assets.h             # 设备端前端占位（待替换为真正页面）
-├── scripts/                     # 预留：设备端部署/交叉编译脚本
-├── docs/
-│   └── protocol.md              # 设备 ↔ Worker 协议与 WOL 约定
-└── .github/workflows/test.yml   # CI：运行 Worker 本地测试
+├── cloudflare/                  # Cloudflare Worker 中继（已上线）
+│   ├── worker.js                # 单文件：Worker + Relay DO + 内嵌前端；/device 强制 TLS1.3 + 首包 token 鉴权
+│   ├── wrangler.toml            # 本地 wrangler 配置
+│   ├── test-local.mjs           # 本地逻辑测试（58 项）
+│   ├── test-remote.mjs          # 线上端到端测试（23 项）
+│   └── hold-test.mjs            # 长连接保持/重连/值传递测试（27 项）
+├── device/                      # 设备端 WSS 客户端
+│   ├── wss_client.c             # mbedTLS TLS1.3 + WebSocket + 首包 auth + WOL 发送 + 重连
+│   ├── mbedtls_user_config.h    # 精简 mbedTLS 配置
+│   ├── ca_certs.h               # 内嵌根 CA（校验 Cloudflare 证书）
+│   └── build_mbedtls.sh         # 交叉编译 mbedTLS 静态库
+├── src/                         # 设备端微型服务器（msvd）
+│   ├── msvd.c                   # HTTP 服务：登录、状态、Shell、ADB 开关、WiFi AP/STA/桥接、WOL、改密
+│   ├── web/index.html           # 内嵌前端（登录页 + 状态/WiFi/唤醒/Shell/ADB/账户）
+│   └── web_assets.h             # 由 scripts/gen_web_assets.py 从 index.html 生成
+├── scripts/
+│   ├── gen_web_assets.py        # html → C 头文件
+│   ├── build.sh                 # 交叉编译 msvd + wss_client 到 dist/
+│   ├── build_all.sh             # 一键：编译 mbedTLS + 两个程序
+│   ├── global.sh                # 设备端 path_sh 开机钩子（拉起 msvd 与 wss_client）
+│   ├── install.sh / uninstall.sh# 设备端安装/卸载
+│   ├── wss.conf.example         # wss_client 配置模板（填 DEVICE_TOKEN）
+│   └── deploy.ps1               # Windows ADB 一键部署
+├── dist/                        # 构建产物（被 .gitignore 忽略）：msvd、wss_client（ARMv7 静态）
+├── docs/protocol.md             # 协议与 API 文档
+└── .github/workflows/test.yml   # CI
 ```
 
 ## 快速开始（Cloudflare 端）
@@ -71,6 +83,39 @@ Cloudflare 控制台 → Workers & Pages → 创建 → 连接到 Git → 选择
 - 构建命令默认 `npx wrangler deploy` 即可，无需填写构建输出目录。
 - **运行时密钥**（`DEVICE_TOKEN`、`ADMIN_PASSWORD_SALT`、`ADMIN_PASSWORD_HASH` 等）不要只填在构建变量里：首次部署成功后，到 Worker → Settings → Variables and Secrets 添加为 Secret，然后重新 Deploy（或直接在面板里点部署/重新运行构建）。
 
+
+## 设备端（随身 WiFi 上的一整套）
+
+### 组成
+
+| 组件 | 作用 |
+|---|---|
+| `msvd`（约 710 KB，ARMv7 静态） | 设备端 HTTP 服务（端口 8080）：登录鉴权、状态面板、Shell（root）、ADB 开关、移动网络关闭、WiFi 热点配置/扫描/STA 连接/桥接、WOL 发送、修改密码；内嵌前端页面 |
+| `wss_client`（约 1.0 MB，ARMv7 静态） | 主动连接 Cloudflare Worker `/device`：TLS 1.3（校验证书）、WebSocket、首包 `{"op":"auth","token":...}`、协议层 ping 保活、收到 `op=wol` 后向 `br0`/`wlan0-vxd` 发 WOL 魔术包并回执、断线重连 |
+| `global.sh` + `nv path_sh` | 开机钩子：不修改只读 rootfs，由原厂脚本链以 root 拉起 msvd 与 wss_client |
+| `wss.conf` | wss_client 配置：host/port/path/token/ifaces/allow_macs/ping_interval（权限 600） |
+
+### 构建（Linux / WSL）
+
+需要 ARM 交叉编译器 `arm-linux-gnueabi-gcc` 与 mbedTLS 3.6.x 源码：
+
+```bash
+export CC=arm-linux-gnueabi-gcc
+MBEDTLS_SRC=/path/to/mbedtls-3.6.2 bash scripts/build_all.sh
+# 产物: dist/msvd dist/wss_client（静态 ARMv7，已 strip）
+```
+
+### 部署（Windows，ADB）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\deploy.ps1 -DeviceToken <DEVICE_TOKEN>
+```
+
+脚本会：校验 ARMv7 → 推送 `msvd`/`wss_client`/`global.sh` 到 `/mnt/userdata/msrv` → 生成 `wss.conf`（写入 token，600 权限）→ `nv set path_sh=/mnt/userdata/msrv` 等省电设置 → 重启。  
+重启后浏览器访问 `http://<设备IP>:8080/`，用初始密码（`/mnt/userdata/msrv/initial_password`）登录即可看到完整控制台。
+
+> 注意：`wss_client` 的 TLS 证书校验依赖系统时间，设备无 RTC，需要先联网做一次 SNTP 校时（例如上级 WiFi 路由器的 NTP），再启动 wss_client。
+
 ## 测试
 
 ```bash
@@ -92,10 +137,10 @@ node test-remote.mjs --url https://<worker域名> --admin-password '<密码>' --
 - [x] Cloudflare Worker + Durable Object 中继（Hibernation WebSocket）
 - [x] 内嵌浏览器前端（登录页 + 控制台）与密码鉴权
 - [x] 本地逻辑测试 46 项、本地模拟器端到端 22 项
-- [ ] 设备端 WSS 客户端 + WOL 魔术包发送（`/device` 协议见 [docs/protocol.md](docs/protocol.md)）
-- [ ] 设备端 msvd 完善：内嵌前端页面、交叉编译（ARMv7 静态）、ADB 开关、WiFi STA/AP/桥接
-- [ ] 关闭移动网络/基带省电策略、开机自启（`/etc/rc` 或 nv `path_sh` 钩子）
-- [ ] 实机测试与部署脚本
+- [x] 设备端 WSS 客户端 + WOL 魔术包发送（`/device` 协议见 [docs/protocol.md](docs/protocol.md)）
+- [x] 设备端 msvd 完善：内嵌前端页面、交叉编译（ARMv7 静态）、ADB 开关、WiFi STA/AP/桥接
+- [x] 关闭移动网络/基带省电策略、开机自启（nv `path_sh` 钩子）
+- [ ] 实机测试（部署脚本 `scripts/deploy.ps1` 已就绪）
 
 ## 许可
 

@@ -1,0 +1,12 @@
+# /mnt/userdata/msrv/wss.conf —— 设备端 WSS 客户端配置（权限 600）
+# 由 Cloudflare Worker /device 首包鉴权使用；token 必须与 Worker Secret DEVICE_TOKEN 一致
+host=wakeonlan.elysia.living
+port=443
+path=/device
+token=REPLACE_WITH_DEVICE_TOKEN
+# 发送 WOL 的接口（逗号分隔）；br0 为 AP/USB 网桥，wlan0-vxd 为 STA 接口
+ifaces=br0,wlan0-vxd
+# 可选：设备端白名单（逗号分隔），留空表示不限制
+allow_macs=
+# 协议层 ping 间隔（秒）
+ping_interval=30

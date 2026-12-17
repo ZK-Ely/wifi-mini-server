@@ -23,3 +23,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# 本地工具/驱动产生的杂项目录
+%SystemDrive%/
+NVIDIA Corporation/

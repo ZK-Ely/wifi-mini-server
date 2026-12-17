@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>随身 WiFi 微型服务器</title>
+<style>
+:root{--bg:#0f1420;--card:#171e2e;--bd:#2a3448;--tx:#e6ebf5;--sub:#93a1bd;--ac:#4f8cff;--ac2:#3a6fd8;--ok:#38c172;--err:#e55353;--warn:#e6a23c}
+@media (prefers-color-scheme: light){:root{--bg:#f2f4f8;--card:#fff;--bd:#dfe4ec;--tx:#1c2333;--sub:#5c6b85}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--tx);font-size:14px;line-height:1.5}
+.wrap{max-width:860px;margin:0 auto;padding:14px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 2px 12px}
+header h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.3px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tabs button{flex:0 0 auto;padding:7px 13px;border-radius:9px;border:1px solid var(--bd);background:transparent;color:var(--tx);cursor:pointer;font-size:13px}
+.tabs button.on{background:var(--ac);border-color:var(--ac);color:#fff;font-weight:600}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+.card h2{font-size:15px;margin:0 0 10px;font-weight:650}
+label{display:block;font-size:12px;color:var(--sub);margin:10px 0 4px}
+input[type=text],input[type=password],select,textarea{width:100%;border-radius:9px;border:1px solid var(--bd);background:transparent;color:var(--tx);padding:9px 11px;font-size:14px;outline:none;font-family:inherit}
+input:focus,select:focus,textarea:focus{border-color:var(--ac);box-shadow:0 0 0 3px rgba(79,140,255,.16)}
+textarea{min-height:130px;font-family:ui-monospace,Consolas,monospace;font-size:13px;resize:vertical}
+button.act{height:40px;padding:0 16px;border:0;border-radius:9px;background:var(--ac);color:#fff;font-size:14px;font-weight:600;cursor:pointer}
+button.act:hover{background:var(--ac2)}
+button.ghost{background:transparent;border:1px solid var(--bd);color:var(--tx)}
+button.ghost:hover{background:rgba(127,127,127,.08)}
+button:disabled{opacity:.55;cursor:default}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.row>*{flex:1 1 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.kv{background:rgba(127,127,127,.08);border-radius:10px;padding:10px 12px}
+.kv .k{font-size:11px;color:var(--sub)}
+.kv .v{font-size:15px;font-weight:600;margin-top:2px;word-break:break-all}
+.msg{font-size:13px;min-height:20px;margin-top:10px;white-space:pre-wrap;word-break:break-all}
+.msg.ok{color:var(--ok)}.msg.err{color:var(--err)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--sub);margin-right:6px}
+.dot.on{background:var(--ok);box-shadow:0 0 0 4px rgba(56,193,114,.16)}
+.dot.off{background:var(--err);box-shadow:0 0 0 4px rgba(229,83,83,.14)}
+.hidden{display:none!important}
+.hint{font-size:12px;color:var(--sub);margin-top:8px;line-height:1.6}
+pre.out{background:#0b101a;color:#d6e2ff;border-radius:9px;padding:10px 12px;font-size:12.5px;overflow:auto;max-height:340px;white-space:pre-wrap;word-break:break-all;margin:10px 0 0}
+.sw{position:relative;display:inline-block;width:44px;height:24px;flex:0 0 auto}
+.sw input{display:none}
+.sw span{position:absolute;inset:0;background:var(--bd);border-radius:24px;transition:.15s;cursor:pointer}
+.sw span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+.sw input:checked+span{background:var(--ac)}
+.sw input:checked+span:before{transform:translateX(20px)}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid var(--bd)}
+.srow:last-child{border-bottom:0}
+.srow .t{font-size:14px}.srow .d{font-size:12px;color:var(--sub)}
+.wifi-item{display:flex;justify-content:space-between;gap:10px;padding:9px 10px;border:1px solid var(--bd);border-radius:9px;margin-top:8px;cursor:pointer}
+.wifi-item:hover{border-color:var(--ac)}
+.wifi-item .n{font-weight:600}.wifi-item .m{font-size:12px;color:var(--sub)}
+@media (max-width:520px){.wrap{padding:10px}.card{padding:13px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>随身 WiFi 微型服务器</h1><button class="act ghost hidden" id="logoutBtn" style="height:34px;padding:0 12px;flex:0 0 auto">退出</button></header>
+
+  <!-- 登录 -->
+  <div class="card" id="loginView">
+    <h2>登录</h2>
+    <label for="pw">管理密码</label>
+    <input id="pw" type="password" autocomplete="current-password" placeholder="请输入管理密码">
+    <div class="row" style="margin-top:14px"><button class="act" id="loginBtn">登录</button></div>
+    <div class="msg" id="loginMsg"></div>
+    <div class="hint">密码仅在设备本地校验；首次启动会自动生成初始密码，保存在设备 /mnt/userdata/msrv/initial_password。</div>
+  </div>
+
+  <!-- 主界面 -->
+  <div id="appView" class="hidden">
+    <div class="tabs">
+      <button data-tab="status" class="on">状态</button>
+      <button data-tab="wifi">WiFi</button>
+      <button data-tab="wake">唤醒</button>
+      <button data-tab="shell">Shell</button>
+      <button data-tab="adb">ADB</button>
+      <button data-tab="account">账户</button>
+    </div>
+
+    <!-- 状态 -->
+    <div class="tab" id="tab-status">
+      <div class="card">
+        <h2>设备状态</h2>
+        <div class="grid" id="statusGrid"></div>
+        <div class="msg" id="statusMsg"></div>
+        <div class="row" style="margin-top:12px"><button class="act ghost" id="refreshBtn" style="flex:0 0 auto">刷新</button></div>
+      </div>
+    </div>
+
+    <!-- WiFi -->
+    <div class="tab hidden" id="tab-wifi">
+      <div class="card">
+        <h2>热点（AP）</h2>
+        <div class="srow"><div><div class="t">启用热点</div><div class="d">关闭后 wlan0 射频停止发射</div></div><label class="sw"><input type="checkbox" id="apOn"><span></span></label></div>
+        <label for="apSsid">热点名称 SSID</label><input id="apSsid" type="text" maxlength="32" autocomplete="off">
+        <label for="apPsk">热点密码（8~63 位）</label><input id="apPsk" type="text" autocomplete="off">
+        <div class="row" style="margin-top:12px"><button class="act" id="apSaveBtn" style="flex:0 0 auto">保存并应用热点</button></div>
+        <div class="msg" id="apMsg"></div>
+      </div>
+      <div class="card">
+        <h2>连接上级 WiFi（STA 中继）</h2>
+        <div class="row"><button class="act ghost" id="scanBtn" style="flex:0 0 auto">扫描周边 WiFi</button><span class="hint" style="margin:0" id="scanHint"></span></div>
+        <div id="scanList"></div>
+        <label for="staSsid">SSID</label><input id="staSsid" type="text" maxlength="32" autocomplete="off" placeholder="选择上方 WiFi 或手动输入">
+        <label for="staPsk">密码</label><input id="staPsk" type="text" autocomplete="off" placeholder="开放网络留空">
+        <div class="srow" style="margin-top:12px"><div><div class="t">桥接模式</div><div class="d">开启：热点与 STA 同桥到 br0；关闭：纯 STA（NAT 转发）</div></div><label class="sw"><input type="checkbox" id="bridgeMode"><span></span></label></div>
+        <div class="row" style="margin-top:10px">
+          <button class="act" id="staConnectBtn">连接</button>
+          <button class="act ghost" id="staDisconnectBtn">断开</button>
+        </div>
+        <div class="msg" id="staMsg"></div>
+      </div>
+    </div>
+
+    <!-- 唤醒 -->
+    <div class="tab hidden" id="tab-wake">
+      <div class="card">
+        <h2>远程唤醒（Wake-on-LAN）</h2>
+        <label for="wakeMac">目标电脑 MAC 地址</label>
+        <input id="wakeMac" type="text" autocomplete="off" spellcheck="false" placeholder="AA:BB:CC:DD:EE:FF">
+        <div class="row" style="margin-top:12px"><button class="act" id="wakeBtn" style="flex:0 0 auto">发送唤醒魔术包</button></div>
+        <div class="msg" id="wakeMsg"></div>
+        <div class="hint">魔术包会发往 br0 与 wlan0-vxd 的广播地址；也可通过 Cloudflare Worker（远程唤醒入口）在公网触发。</div>
+      </div>
+    </div>
+
+    <!-- Shell -->
+    <div class="tab hidden" id="tab-shell">
+      <div class="card">
+        <h2>Shell（root）</h2>
+        <label for="cmd">命令</label>
+        <input id="cmd" type="text" autocomplete="off" spellcheck="false" placeholder="例如: ps | head 或 nv get path_sh">
+        <div class="row" style="margin-top:12px"><button class="act" id="runBtn" style="flex:0 0 auto">执行</button></div>
+        <pre class="out" id="shellOut">（无输出）</pre>
+        <div class="hint">命令以设备 root 身份在 /bin/sh 中执行，最长 15 秒、最多返回 32KB 输出。请勿执行破坏性命令。</div>
+      </div>
+    </div>
+
+    <!-- ADB -->
+    <div class="tab hidden" id="tab-adb">
+      <div class="card">
+        <h2>ADB（仅 USB）</h2>
+        <div class="srow"><div><div class="t">启用 USB ADB</div><div class="d">关闭后 USB 口不再提供 adbd（root shell）；WiFi 侧从未开放 adb</div></div><label class="sw"><input type="checkbox" id="adbOn"><span></span></label></div>
+        <div class="msg" id="adbMsg"></div>
+      </div>
+      <div class="card">
+        <h2>移动网络（省电）</h2>
+        <div class="srow"><div><div class="t">关闭移动网络</div><div class="d">停用 4G 数据接口、通过本地 9090 端口下发 AT+CFUN=0 关闭基带射频，节省内存和功耗</div></div><label class="sw"><input type="checkbox" id="mobileOff"><span></span></label></div>
+        <div class="msg" id="mobileMsg"></div>
+      </div>
+    </div>
+
+    <!-- 账户 -->
+    <div class="tab hidden" id="tab-account">
+      <div class="card">
+        <h2>修改管理密码</h2>
+        <label for="oldPw">当前密码</label><input id="oldPw" type="password" autocomplete="current-password">
+        <label for="newPw">新密码（至少 8 位）</label><input id="newPw" type="password" autocomplete="new-password">
+        <div class="row" style="margin-top:12px"><button class="act" id="passBtn" style="flex:0 0 auto">修改密码</button></div>
+        <div class="msg" id="passMsg"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id);};
+  var loginView=$('loginView'), appView=$('appView'), logoutBtn=$('logoutBtn');
+  function msg(el,t,c){ el.textContent=t||''; el.className='msg'+(c?' '+c:''); }
+  function api(path,opts){
+    opts=opts||{}; opts.credentials='same-origin';
+    opts.headers=Object.assign({'X-Requested-With':'msvd'},opts.headers||{});
+    return fetch(path,opts).then(function(r){ return r.json().catch(function(){return {ok:false,error:'HTTP '+r.status};}).then(function(j){ return {status:r.status,body:j}; }); });
+  }
+  function postForm(path,obj){ return api(path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(obj).toString()}); }
+
+  // 登录
+  function showLogin(){ appView.classList.add('hidden'); loginView.classList.remove('hidden'); logoutBtn.classList.add('hidden'); }
+  function showApp(){ loginView.classList.add('hidden'); appView.classList.remove('hidden'); logoutBtn.classList.remove('hidden'); loadStatus(); loadSettings(); }
+  $('loginBtn').onclick=function(){
+    var pw=$('pw').value; if(!pw){ msg($('loginMsg'),'请输入密码','err'); return; }
+    $('loginBtn').disabled=true; msg($('loginMsg'),'正在登录…');
+    api('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw})}).then(function(res){
+      $('loginBtn').disabled=false;
+      if(res.status===200&&res.body.ok){ $('pw').value=''; msg($('loginMsg'),''); showApp(); }
+      else msg($('loginMsg'),(res.body&&res.body.error)||'登录失败','err');
+    }).catch(function(){ $('loginBtn').disabled=false; msg($('loginMsg'),'网络错误','err'); });
+  };
+  $('pw').addEventListener('keydown',function(e){ if(e.key==='Enter') $('loginBtn').click(); });
+  logoutBtn.onclick=function(){ api('/api/logout',{method:'POST'}).then(showLogin).catch(showLogin); };
+
+  // Tabs
+  var tabs=document.querySelectorAll('.tabs button');
+  Array.prototype.forEach.call(tabs,function(b){
+    b.onclick=function(){
+      Array.prototype.forEach.call(tabs,function(x){x.classList.remove('on');});
+      b.classList.add('on');
+      Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(t){t.classList.add('hidden');});
+      var el=$('tab-'+b.dataset.tab); if(el) el.classList.remove('hidden');
+    };
+  });
+
+  // 状态
+  function kv(k,v){ return '<div class="kv"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>'; }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function fmtUp(s){ s=Math.floor(s||0); var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),x=s%60; return (d?d+'天 ':'')+h+'小时 '+m+'分 '+x+'秒'; }
+  function loadStatus(){
+    return api('/api/status').then(function(res){
+      if(res.status===401){ showLogin(); return; }
+      var b=res.body||{}, s=b.system||{};
+      var st=b.sta_state||'DISCONNECTED';
+      var html='';
+      html+=kv('主机名',esc(s.hostname||'-'));
+      html+=kv('运行时间',fmtUp(s.uptime));
+      html+=kv('内存可用',(s.mem_avail_kb?Math.round(s.mem_avail_kb/1024)+' MB / '+Math.round(s.mem_total_kb/1024)+' MB':'-'));
+      html+=kv('负载',esc(s.loadavg||'-'));
+      html+=kv('br0 IP',esc(s.br0_ip||'未获取'));
+      html+=kv('STA 状态','<span class="dot '+(st==='COMPLETED'?'on':'off')+'"></span>'+esc(st)+(s.sta_ssid?' · '+esc(s.sta_ssid):''));
+      html+=kv('STA IP',esc(s.sta_ip||'未获取'));
+      html+=kv('USB 网卡 IP',esc(s.usblan_ip||'未获取'));
+      $('statusGrid').innerHTML=html;
+      $('adbOn').checked=!!b.adb_usb;
+      $('mobileOff').checked=!!b.mobile_off;
+      $('apOn').checked=!!b.ap_enabled;
+      $('bridgeMode').checked=!!b.bridge_mode;
+    }).catch(function(){ msg($('statusMsg'),'无法连接设备','err'); });
+  }
+  $('refreshBtn').onclick=loadStatus;
+
+  // 设置读取
+  function loadSettings(){
+    api('/api/settings').then(function(res){
+      if(res.status!==200||!res.body.ok) return;
+      var b=res.body;
+      $('apSsid').value=b.ap_ssid||''; $('apOn').checked=!!b.ap_enabled;
+      $('staSsid').value=b.sta_ssid||''; $('bridgeMode').checked=!!b.bridge_mode;
+      $('adbOn').checked=!!b.adb_usb; $('mobileOff').checked=!!b.mobile_off;
+    });
+  }
+
+  // AP
+  $('apOn').onchange=function(){
+    postForm('/api/ap',{on:this.checked?'1':'0'}).then(function(res){
+      if(res.status===200){ msg($('apMsg'),this.checked?'热点已开启':'热点已关闭','ok'); } else msg($('apMsg'),(res.body&&res.body.error)||'操作失败','err');
+      loadStatus();
+    });
+  };
+  $('apSaveBtn').onclick=function(){
+    var ssid=$('apSsid').value.trim(), psk=$('apPsk').value;
+    if(!ssid||ssid.length>32){ msg($('apMsg'),'SSID 长度需为 1~32','err'); return; }
+    if(psk.length<8||psk.length>63){ msg($('apMsg'),'密码长度需为 8~63 位','err'); return; }
+    msg($('apMsg'),'正在保存并重启热点…');
+    postForm('/api/ap/config',{ssid:ssid,psk:psk}).then(function(res){
+      if(res.status===200&&res.body.ok){ msg($('apMsg'),'热点配置已保存并重启','ok'); $('apPsk').value=''; }
+      else msg($('apMsg'),(res.body&&res.body.error)||'保存失败','err');
+    });
+  };
+
+  // STA scan
+  $('scanBtn').onclick=function(){
+    $('scanBtn').disabled=true; $('scanHint').textContent='扫描中（约 3 秒）…';
+    api('/api/scan').then(function(res){
+      $('scanBtn').disabled=false; $('scanHint').textContent='';
+      var list=res.body&&res.body.results||[];
+      if(!list.length){ $('scanList').innerHTML='<div class="hint">未发现 WiFi（检查 wlan0-vxd 是否可用）</div>'; return; }
+      list.sort(function(a,b){return (b.signal||-999)-(a.signal||-999);});
+      $('scanList').innerHTML=list.map(function(w){
+        return '<div class="wifi-item" data-ssid="'+esc(w.ssid)+'"><div><div class="n">'+esc(w.ssid)+'</div><div class="m">'+esc(w.bssid)+' · '+esc(w.freq)+'MHz · '+(w.wpa?'WPA':'开放')+'</div></div><div class="m">'+esc(w.signal)+' dBm</div></div>';
+      }).join('');
+      Array.prototype.forEach.call($('scanList').querySelectorAll('.wifi-item'),function(el){
+        el.onclick=function(){ $('staSsid').value=el.dataset.ssid; $('staPsk').focus(); };
+      });
+    }).catch(function(){ $('scanBtn').disabled=false; $('scanHint').textContent='扫描失败'; });
+  };
+  $('staConnectBtn').onclick=function(){
+    var ssid=$('staSsid').value.trim(), psk=$('staPsk').value;
+    if(!ssid){ msg($('staMsg'),'请输入或选择 SSID','err'); return; }
+    msg($('staMsg'),'正在连接（最长约 20 秒）…'); $('staConnectBtn').disabled=true;
+    postForm('/api/settings',{sta_enabled:'1',sta_ssid:ssid,sta_psk:psk,bridge_mode:$('bridgeMode').checked?'1':'0',ip_forward:'1'}).then(function(res){
+      $('staConnectBtn').disabled=false;
+      if(res.status===200&&res.body.ok){ msg($('staMsg'),'已发起连接，稍后看状态是否 COMPLETED','ok'); $('staPsk').value=''; loadStatus(); }
+      else msg($('staMsg'),(res.body&&res.body.error)||'连接失败','err');
+    });
+  };
+  $('staDisconnectBtn').onclick=function(){
+    postForm('/api/wifi/sta',{action:'disconnect'}).then(function(res){ msg($('staMsg'),res.status===200?'已断开':'操作失败',res.status===200?'ok':'err'); loadStatus(); });
+  };
+  $('bridgeMode').onchange=function(){
+    postForm('/api/settings',{bridge_mode:this.checked?'1':'0',ip_forward:'1'}).then(function(){ msg($('staMsg'),'桥接模式已保存，下次连接生效','ok'); });
+  };
+
+  // Wake
+  $('wakeBtn').onclick=function(){
+    var mac=$('wakeMac').value.trim();
+    if(!/^[0-9a-fA-F]{2}([:\-]?[0-9a-fA-F]{2}){5}$/.test(mac)){ msg($('wakeMsg'),'MAC 格式不正确，例如 AA:BB:CC:DD:EE:FF','err'); return; }
+    msg($('wakeMsg'),'正在发送…'); $('wakeBtn').disabled=true;
+    postForm('/api/wake',{mac:mac}).then(function(res){
+      $('wakeBtn').disabled=false;
+      if(res.status===200&&res.body.ok) msg($('wakeMsg'),'已发送魔术包（'+(res.body.detail||'ok')+'）','ok');
+      else msg($('wakeMsg'),(res.body&&res.body.error)||'发送失败','err');
+    }).catch(function(){ $('wakeBtn').disabled=false; msg($('wakeMsg'),'网络错误','err'); });
+  };
+
+  // Shell
+  $('runBtn').onclick=function(){
+    var cmd=$('cmd').value; if(!cmd.trim()) return;
+    $('runBtn').disabled=true; $('shellOut').textContent='执行中…';
+    postForm('/api/shell',{cmd:cmd}).then(function(res){
+      $('runBtn').disabled=false;
+      if(res.status===200&&res.body.ok){ $('shellOut').textContent=(res.body.output||'（无输出）')+'\n[退出码 '+res.body.rc+']'; }
+      else { $('shellOut').textContent='错误: '+((res.body&&res.body.error)||res.status); }
+    }).catch(function(){ $('runBtn').disabled=false; $('shellOut').textContent='网络错误'; });
+  };
+  $('cmd').addEventListener('keydown',function(e){ if(e.key==='Enter') $('runBtn').click(); });
+
+  // ADB
+  $('adbOn').onchange=function(){
+    var on=this.checked;
+    postForm('/api/adb',{on:on?'1':'0'}).then(function(res){
+      msg($('adbMsg'),res.status===200?(on?'USB ADB 已开启':'USB ADB 已关闭'):'操作失败',res.status===200?'ok':'err'); loadStatus();
+    });
+  };
+  $('mobileOff').onchange=function(){
+    var off=this.checked;
+    postForm('/api/mobile',{off:off?'1':'0'}).then(function(res){
+      msg($('mobileMsg'),res.status===200?(off?'移动网络已关闭（省电）':'移动网络已恢复'):'操作失败',res.status===200?'ok':'err'); loadStatus();
+    });
+  };
+
+  // 改密码
+  $('passBtn').onclick=function(){
+    var o=$('oldPw').value,n=$('newPw').value;
+    if(!o||!n){ msg($('passMsg'),'请填写当前密码和新密码','err'); return; }
+    if(n.length<8){ msg($('passMsg'),'新密码至少 8 位','err'); return; }
+    postForm('/api/passwd',{old:o,new:n}).then(function(res){
+      if(res.status===200&&res.body.ok){ msg($('passMsg'),'密码已修改，请重新登录','ok'); $('oldPw').value=''; $('newPw').value=''; setTimeout(showLogin,1200); }
+      else msg($('passMsg'),(res.body&&res.body.error)||'修改失败','err');
+    });
+  };
+
+  // 启动检查登录态
+  api('/api/status').then(function(res){ if(res.status===200) showApp(); else showLogin(); }).catch(showLogin);
+  setInterval(function(){ if(!appView.classList.contains('hidden')) loadStatus(); },15000);
+})();
+</script>
+</body>
+</html>

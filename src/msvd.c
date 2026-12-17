@@ -187,13 +187,13 @@ static int run_cmd(const char *cmd, char *out, size_t outsz, int timeout_ms)
         if(pr>0 && (p.revents&(POLLIN|POLLHUP|POLLERR))){
             char buf[2048]; ssize_t n=read(pfd[0],buf,sizeof(buf));
             if(n<=0) break;
-            if(total+1<outsz){ size_t k=(size_t)n; if(total+k>=outsz) k=outsz-1-total; memcpy(out+total,buf,k); total+=k; }
+            if(out && total+1<outsz){ size_t k=(size_t)n; if(total+k>=outsz) k=outsz-1-total; memcpy(out+total,buf,k); total+=k; }
         }
         clock_gettime(CLOCK_MONOTONIC,&tnow);
         long el=(tnow.tv_sec-t0.tv_sec)*1000+(tnow.tv_nsec-t0.tv_nsec)/1000000;
         if(el>=timeout_ms){ kill(-pid,SIGKILL); kill(pid,SIGKILL); break; }
     }
-    out[total]=0;
+    if(out && outsz) out[total]=0;
     int st=0; waitpid(pid,&st,0);
     close(pfd[0]);
     if(WIFEXITED(st)) return WEXITSTATUS(st);
@@ -556,8 +556,9 @@ static void json_status(char *out, size_t outsz)
     char sys[1024]; json_system(sys,sizeof(sys));
     int adb_running=proc_running("adbd");
     int goahead_running=proc_running("/bin/goahead");
-    snprintf(out,outsz,"{\"ok\":true,\"system\":%s,\"adb_usb\":%d,\"adb_running\":%d,\"ap_enabled\":%d,\"mobile_off\":%d,\"sta_enabled\":%d,\"bridge_mode\":%d,\"ip_forward\":%d,\"ap_ssid\":\"%s\",\"goahead\":%d}",
-        sys,g_cfg.adb_usb,adb_running,g_cfg.ap_enabled,g_cfg.mobile_off,g_cfg.sta_enabled,g_cfg.bridge_mode,g_cfg.ip_forward,g_cfg.ap_ssid,goahead_running);
+    int wss_running=proc_running("wss_client");
+    snprintf(out,outsz,"{\"ok\":true,\"system\":%s,\"adb_usb\":%d,\"adb_running\":%d,\"ap_enabled\":%d,\"mobile_off\":%d,\"sta_enabled\":%d,\"bridge_mode\":%d,\"ip_forward\":%d,\"ap_ssid\":\"%s\",\"goahead\":%d,\"wss_running\":%d}",
+        sys,g_cfg.adb_usb,adb_running,g_cfg.ap_enabled,g_cfg.mobile_off,g_cfg.sta_enabled,g_cfg.bridge_mode,g_cfg.ip_forward,g_cfg.ap_ssid,goahead_running,wss_running);
 }
 
 /* ---------------- HTTP 基础 ---------------- */
@@ -609,7 +610,24 @@ static void url_decode(const char *in, char *out, size_t outsz)
 static int get_field(const req_t *r, const char *key, char *out, size_t outsz)
 {
     const char *src=strstr(r->method,"POST")?r->body:r->query;
-    char pat[96]; snprintf(pat,sizeof(pat),"%s=",key); size_t pl=strlen(pat); out[0]=0;
+    out[0]=0;
+    /* JSON body：{"password":"..."} 形式 */
+    const char *b=r->body;
+    while(*b==' '||*b=='\t'||*b=='\r'||*b=='\n') b++;
+    if(strstr(r->method,"POST") && *b=='{'){
+        char pat[96]; snprintf(pat,sizeof(pat),"\"%s\"",key); const char *p=strstr(b,pat);
+        if(!p) return 0;
+        p+=strlen(pat); while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n') p++;
+        if(*p!=':') return 0; p++; while(*p==' '||*p=='\t') p++;
+        if(*p!='"') return 0; p++;
+        size_t j=0;
+        while(*p && *p!='"' && j+1<outsz){
+            if(*p=='\\' && p[1]){ p++; char c=*p; if(c=='n') c='\n'; else if(c=='r') c='\r'; else if(c=='t') c='\t'; out[j++]=c; p++; }
+            else out[j++]=*p++;
+        }
+        out[j]=0; return j>0 ? 1 : 0;
+    }
+    char pat[96]; snprintf(pat,sizeof(pat),"%s=",key); size_t pl=strlen(pat);
     const char *p=src;
     while(*p){ if(strncmp(p,pat,pl)==0){ const char *v=p+pl; size_t j=0; while(*v && *v!='&' && j+1<outsz) out[j++]=*v++; out[j]=0; char dec[512]; url_decode(out,dec,sizeof(dec)); snprintf(out,outsz,"%s",dec); return 1; } p=strchr(p,'&'); if(!p) break; p++; }
     return 0;
@@ -696,6 +714,64 @@ static void handle_settings_post(req_t *r)
     }
     handle_settings_get(r);
 }
+/* ---------------- WOL 魔术包 ---------------- */
+static int normalize_mac(const char *in, unsigned char out[6], char txt[18])
+{
+    unsigned char b[6]; int n=0; const char *p=in;
+    for(; *p && n<6; ){
+        while(*p==':'||*p=='-'||*p==' ') p++;
+        if(!p[0]||!p[1]) return -1;
+        int h,l;
+        char c0=p[0], c1=p[1];
+        h = (c0>='0'&&c0<='9')?c0-'0':(c0>='a'&&c0<='f')?c0-'a'+10:(c0>='A'&&c0<='F')?c0-'A'+10:-1;
+        l = (c1>='0'&&c1<='9')?c1-'0':(c1>='a'&&c1<='f')?c1-'a'+10:(c1>='A'&&c1<='F')?c1-'A'+10:-1;
+        if(h<0||l<0) return -1;
+        b[n++]=(unsigned char)((h<<4)|l); p+=2;
+    }
+    if(n!=6) return -1;
+    for(; *p; p++) if(*p!=':'&&*p!='-'&&*p!=' ') return -1;
+    memcpy(out,b,6);
+    if(txt) snprintf(txt,18,"%02x:%02x:%02x:%02x:%02x:%02x",b[0],b[1],b[2],b[3],b[4],b[5]);
+    return 0;
+}
+static int wol_send_iface(const char *ifname, const unsigned char mac[6], char *detail, size_t dsz)
+{
+    unsigned char pkt[102]; memset(pkt,0xFF,6);
+    for(int i=0;i<16;i++) memcpy(pkt+6+i*6,mac,6);
+    int fd=socket(AF_INET,SOCK_DGRAM,0); if(fd<0){ snprintf(detail,dsz,"socket fail"); return -1; }
+    int one=1; setsockopt(fd,SOL_SOCKET,SO_BROADCAST,&one,sizeof(one));
+    struct sockaddr_in bcast; memset(&bcast,0,sizeof(bcast)); bcast.sin_family=AF_INET; bcast.sin_port=htons(9); bcast.sin_addr.s_addr=htonl(INADDR_BROADCAST);
+    int ctl=socket(AF_INET,SOCK_DGRAM,0);
+    if(ctl>=0){
+        struct ifreq ifr; memset(&ifr,0,sizeof(ifr)); snprintf(ifr.ifr_name,sizeof(ifr.ifr_name),"%s",ifname);
+        if(ioctl(ctl,SIOCGIFADDR,&ifr)==0){
+            struct in_addr ip=((struct sockaddr_in*)&ifr.ifr_addr)->sin_addr;
+            if(ioctl(ctl,SIOCGIFNETMASK,&ifr)==0){
+                struct in_addr mask=((struct sockaddr_in*)&ifr.ifr_addr)->sin_addr;
+                bcast.sin_addr.s_addr=(ip.s_addr & mask.s_addr) | ~mask.s_addr;
+            }
+        } else { close(ctl); close(fd); snprintf(detail,dsz,"iface %s not found",ifname); return -1; }
+        close(ctl);
+    }
+    int ok=0;
+    for(int i=0;i<3;i++){ ssize_t n=sendto(fd,pkt,sizeof(pkt),0,(struct sockaddr*)&bcast,sizeof(bcast)); if(n==(ssize_t)sizeof(pkt)) ok++; usleep(50000); }
+    close(fd);
+    if(ok>0){ snprintf(detail,dsz,"sent on %s (%s)",ifname,inet_ntoa(bcast.sin_addr)); return 0; }
+    snprintf(detail,dsz,"send on %s failed: %s",ifname,strerror(errno)); return -1;
+}
+static void handle_wake(req_t *r)
+{
+    char mac_in[64], mac_txt[18], detail[256]=""; unsigned char mac[6];
+    if(!get_field(r,"mac",mac_in,sizeof(mac_in)) || normalize_mac(mac_in,mac,mac_txt)!=0){ send_err(r->fd,400,"invalid mac"); return; }
+    /* 依次尝试 br0、wlan0-vxd、wlan0；任一接口成功即返回 200 */
+    const char *ifs[] = {"br0","wlan0-vxd","wlan0",NULL}; int ok=0;
+    for(int i=0; ifs[i]; i++){ if(wol_send_iface(ifs[i],mac,detail,sizeof(detail))==0){ ok=1; break; } }
+    char b[400];
+    if(ok) snprintf(b,sizeof(b),"{\"ok\":true,\"mac\":\"%s\",\"detail\":\"%s\"}",mac_txt,detail);
+    else snprintf(b,sizeof(b),"{\"ok\":false,\"error\":\"no interface succeeded\",\"detail\":\"%s\"}",detail);
+    send_json(r->fd,ok?200:502,b);
+}
+
 static void handle_shell(req_t *r)
 {
     char cmd[4096];
@@ -791,6 +867,7 @@ static void *conn_thread(void *arg)
         else if(!strcmp(p,"/api/settings") && !strcmp(r->method,"POST")) handle_settings_post(r);
         else if(!strcmp(p,"/api/shell") && !strcmp(r->method,"POST")) handle_shell(r);
         else if(!strcmp(p,"/api/passwd") && !strcmp(r->method,"POST")) handle_passwd(r);
+        else if(!strcmp(p,"/api/wake") && !strcmp(r->method,"POST")) handle_wake(r);
         else if(!strcmp(p,"/api/wifi/sta") && !strcmp(r->method,"POST")) handle_wifi_sta(r);
         else if(!strcmp(p,"/api/adb") && !strcmp(r->method,"POST")){
             char v[16]; get_field(r,"on",v,sizeof(v)); g_cfg.adb_usb=atoi(v)?1:0; msrv_cfg_save(); adb_apply(g_cfg.adb_usb); handle_status(r);
