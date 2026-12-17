@@ -453,7 +453,7 @@ static int ssl_read_exact(wss_t *w, unsigned char *buf, size_t len, int timeout_
         if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE || rc == MBEDTLS_ERR_SSL_TIMEOUT) {
             clock_gettime(CLOCK_MONOTONIC, &now);
             long el = (now.tv_sec - t0.tv_sec) * 1000 + (now.tv_nsec - t0.tv_nsec) / 1000000;
-            if (el > timeout_ms) return -1;
+            if (el > timeout_ms) return got > 0 ? -1 : -2;
             continue;
         }
         if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) { logmsg("peer closed"); return -1; }
@@ -536,7 +536,9 @@ static int ws_send_ping(wss_t *w, const char *tag)
 static int ws_read_frame(wss_t *w, int timeout_ms, char *out, size_t outsz)
 {
     unsigned char h[2];
-    if (ssl_read_exact(w, h, 2, timeout_ms) != 0) return -1;
+    int rr = ssl_read_exact(w, h, 2, timeout_ms);
+    if (rr == -2) return -2; /* 暂无数据（超时），不是错误 */
+    if (rr != 0) return -1;
     int opcode = h[0] & 0x0f;
     int masked = (h[1] & 0x80) != 0;
     uint64_t len = h[1] & 0x7f;
@@ -619,6 +621,7 @@ static int run_session(void)
         }
         char msg[8192];
         int op = ws_read_frame(&w, 500, msg, sizeof(msg));
+        if (op == -2) continue; /* 读超时：无消息，继续等待 */
         if (op < 0) { if (g_stop) break; rc = -1; break; }
         if (op == 0x9) { /* 服务端 ping → 回 pong（Cloudflare 一般不主动发，兼容其他实现） */ ws_send_frame(&w, 0xA, (const unsigned char *)msg, strlen(msg)); }
         else if (op == 0xA) { /* pong */ }

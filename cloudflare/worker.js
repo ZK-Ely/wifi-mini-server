@@ -104,18 +104,19 @@ function isOpen(ws) {
   const OPEN = typeof WebSocket !== 'undefined' && typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1;
   return ws && (ws.readyState === undefined || ws.readyState === OPEN);
 }
-/* 设备是否已通过首包密钥鉴权（Hibernation 后 attachment 仍保留） */
+/* 设备是否已通过首包密钥鉴权：优先看 Hibernation 可持久化的 attachment，其次看内存 WeakSet */
+const WS_AUTHED = new WeakSet();
 function wsAuthed(ws) {
   if (!ws) return false;
-  if (ws.__authed === true) return true;
+  if (WS_AUTHED.has(ws)) return true;
   try {
     const a = typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : null;
-    if (a && a.authed === true) return true;
+    if (a && a.authed === true) { WS_AUTHED.add(ws); return true; }
   } catch (e) {}
   return false;
 }
 function wsMarkAuthed(ws) {
-  ws.__authed = true;
+  WS_AUTHED.add(ws);
   try { if (typeof ws.serializeAttachment === 'function') ws.serializeAttachment({ authed: true }); } catch (e) {}
 }
 
@@ -222,6 +223,7 @@ export class Relay {
     this.pending = new Map(); // id -> { resolve, timer }
     this.lastSeen = 0;
     this.wakeTimes = null;
+    this.authTimers = new Map();
   }
 
   async fetch(request) {
@@ -288,7 +290,7 @@ export class Relay {
     const timer = setTimeout(() => {
       if (!wsAuthed(server)) { try { server.close(4001, 'auth timeout'); } catch (e) {} }
     }, DEVICE_AUTH_TIMEOUT_MS);
-    try { server.__authTimer = timer; } catch (e) {}
+    try { this.authTimers.set(server, timer); } catch (e) {}
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -306,7 +308,7 @@ export class Relay {
         const expected = this.env.DEVICE_TOKEN;
         if (expected && await timingSafeEqual(msg.token, expected)) {
           wsMarkAuthed(ws);
-          try { if (ws.__authTimer) { clearTimeout(ws.__authTimer); ws.__authTimer = null; } } catch (e) {}
+          try { const t = this.authTimers.get(ws); if (t) { clearTimeout(t); this.authTimers.delete(ws); } } catch (e) {}
           this.lastSeen = Date.now();
           try { ws.send(JSON.stringify({ op: 'auth_ok' })); } catch (e) {}
           // 新设备认证成功：顶掉旧的已认证设备连接
@@ -334,12 +336,13 @@ export class Relay {
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
-    try { if (ws && ws.__authTimer) { clearTimeout(ws.__authTimer); ws.__authTimer = null; } } catch (e) {}
+    try { const t = this.authTimers.get(ws); if (t) { clearTimeout(t); this.authTimers.delete(ws); } } catch (e) {}
     this.failPending('device disconnected');
     try { ws.close(code === 1006 ? 1000 : code, reason || ''); } catch (e) {}
   }
 
   async webSocketError(ws, error) {
+    try { const t = this.authTimers.get(ws); if (t) { clearTimeout(t); this.authTimers.delete(ws); } } catch (e) {}
     this.failPending('device error');
     try { ws.close(1011, 'error'); } catch (e) {}
   }

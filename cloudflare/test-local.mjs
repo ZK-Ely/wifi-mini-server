@@ -15,7 +15,9 @@ globalThis.Response = class {
   async text() { return this.body; }
 };
 class FakeSocket {
-  constructor() { this.peer = null; this.listeners = {}; this.tags = []; this.closed = false; this.readyState = 1; }
+  constructor() { this.peer = null; this.listeners = {}; this.tags = []; this.closed = false; this.readyState = 1; this._att = null; }
+  serializeAttachment(v) { this._att = v; }
+  deserializeAttachment() { return this._att; }
   send(data) { if (this.peer && this.peer.listeners.message) this.peer.listeners.message(data); }
   close(code, reason) { this.closed = true; this.readyState = 3; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
